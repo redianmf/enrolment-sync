@@ -36,9 +36,10 @@ abstract class IntegrationTestCase extends TestCase
      * rather than calling internals.
      *
      * @param list<string> $arguments
+     * @param array<string, string>|null $environment replaces the environment when given
      * @return array{exit: int, stdout: string, stderr: string}
      */
-    protected function runCli(array $arguments): array
+    protected function runCli(array $arguments, ?array $environment = null): array
     {
         $command = array_merge([PHP_BINARY, $this->root . '/bin/sync'], $arguments);
         $process = proc_open(
@@ -46,6 +47,7 @@ abstract class IntegrationTestCase extends TestCase
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             $this->root,
+            $environment,
         );
 
         self::assertIsResource($process, 'Unable to start the CLI process.');
