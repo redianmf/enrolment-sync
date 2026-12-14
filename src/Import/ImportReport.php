@@ -22,6 +22,12 @@ final class ImportReport
 
     public int $written = 0;
 
+    public int $created = 0;
+
+    public int $updated = 0;
+
+    public int $unchanged = 0;
+
     /** @var list<array{line: int, action: Action, reason: Reason, detail: string}> */
     public array $rejects = [];
 

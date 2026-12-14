@@ -15,6 +15,7 @@ use App\Import\ImportReport;
 use App\Import\Resolve\InFileResolver;
 use App\Import\Row\Normalizer;
 use App\Import\Row\Validator;
+use App\Repository\PdoEnrolmentRepository;
 use App\Support\Config;
 use DateTimeZone;
 use PDO;
@@ -91,10 +92,10 @@ final class Application
         );
 
         $importer = new Importer(
-            $this->pdo(),
             new Reader(),
             $validator,
             new InFileResolver($validator),
+            new PdoEnrolmentRepository($this->pdo()),
         );
 
         try {
@@ -122,6 +123,9 @@ final class Application
             $report->written,
             $dryRun ? ' (dry run, nothing written)' . PHP_EOL : PHP_EOL,
         ));
+        fwrite(STDOUT, sprintf('Rows created: %d%s', $report->created, PHP_EOL));
+        fwrite(STDOUT, sprintf('Rows updated: %d%s', $report->updated, PHP_EOL));
+        fwrite(STDOUT, sprintf('Rows unchanged: %d%s', $report->unchanged, PHP_EOL));
         fwrite(STDOUT, sprintf('Rows rejected: %d%s', $report->rejected(), PHP_EOL));
 
         foreach ($report->rejects as $reject) {

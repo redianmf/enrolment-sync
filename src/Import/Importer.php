@@ -6,44 +6,38 @@ namespace App\Import;
 
 use App\Import\Classify\Reason;
 use App\Import\Csv\Reader;
+use App\Import\Repository\EnrolmentRepository;
 use App\Import\Resolve\InFileResolver;
+use App\Import\Row\EnrolmentRow;
+use App\Import\Row\StoredEnrolment;
 use App\Import\Row\Validator;
-use PDO;
-use PDOStatement;
 
 /**
- * The only place that writes enrolments.
+ * The only place that classifies and writes enrolments.
  *
- * Classification happens in precedence order before anything is written: the
- * whole file is indexed first, so a role conflict anywhere is visible at every
- * line of the group, and a repeated row can lose to the earlier one. Only rows
- * that survive every check reach storage.
+ * Precedence follows the spec: the whole file is indexed first so role
+ * conflicts and repeats are resolved before storage is consulted; surviving
+ * rows are then compared with stored state in bounded batches. Only creates
+ * and updates may reach storage — unchanged rows never issue SQL, which is
+ * what makes a second identical import a no-op.
  */
 final class Importer
 {
-    private PDOStatement $insert;
+    private const BATCH_SIZE = 500;
 
     public function __construct(
-        private readonly PDO $pdo,
         private readonly Reader $reader,
         private readonly Validator $validator,
         private readonly InFileResolver $resolver,
+        private readonly EnrolmentRepository $repository,
     ) {
-        $this->insert = $this->pdo->prepare(
-            'INSERT INTO enrolments
-                (email, first_name, last_name, course_code, role, status,
-                 starts_at, ends_at, source_updated_at)
-             VALUES
-                (:email, :first_name, :last_name, :course_code, :role, :status,
-                 :starts_at, :ends_at, :source_updated_at)
-             ON CONFLICT ON CONSTRAINT enrolments_person_course_unique DO NOTHING',
-        );
     }
 
     public function import(string $path, bool $dryRun = false): ImportReport
     {
         $report = new ImportReport();
         $resolution = $this->resolver->resolve($this->reader->read($path));
+        $batch = [];
 
         foreach ($this->reader->read($path) as $line => $rawRow) {
             $report->rows++;
@@ -72,19 +66,93 @@ final class Importer
                 continue;
             }
 
-            if ($outcome->warning !== null) {
-                $report->warn($line, $outcome->warning);
-            }
+            $batch[] = [
+                'line' => $line,
+                'row' => $row,
+                'warning' => $outcome->warning,
+            ];
 
-            if ($dryRun) {
+            if (count($batch) >= self::BATCH_SIZE) {
+                $this->classifyBatch($batch, $report, $dryRun);
+                $batch = [];
+            }
+        }
+
+        $this->classifyBatch($batch, $report, $dryRun);
+
+        return $report;
+    }
+
+    /**
+     * @param list<array{line: int, row: EnrolmentRow, warning: ?string}> $batch
+     */
+    private function classifyBatch(array $batch, ImportReport $report, bool $dryRun): void
+    {
+        if ($batch === []) {
+            return;
+        }
+
+        $keys = array_map(
+            static fn (array $item): array => [
+                'email' => $item['row']->email,
+                'course_code' => $item['row']->courseCode,
+            ],
+            $batch,
+        );
+
+        $stored = $this->repository->findByKeys($keys);
+
+        foreach ($batch as $item) {
+            $row = $item['row'];
+            $existing = $stored[StoredEnrolment::key($row->email, $row->courseCode)] ?? null;
+
+            if ($existing === null) {
+                $report->created++;
+
+                if (!$dryRun && $this->repository->create($row)) {
+                    $report->written++;
+                }
+
+                $this->warn($report, $item);
+
                 continue;
             }
 
-            $this->insert->execute($row->toSqlParameters());
-            $report->written += $this->insert->rowCount();
-        }
+            if ($existing->matches($row)) {
+                $report->unchanged++;
+                $this->warn($report, $item);
 
-        return $report;
+                continue;
+            }
+
+            if ($row->sourceUpdatedAt->getTimestamp() >= $existing->sourceUpdatedAt) {
+                $report->updated++;
+
+                if (!$dryRun && $this->repository->update($row)) {
+                    $report->written++;
+                }
+
+                $this->warn($report, $item);
+
+                continue;
+            }
+
+            $report->skip($item['line'], Reason::StaleSource, sprintf(
+                'source_updated_at %s is older than stored %s',
+                $this->utc($row->sourceUpdatedAt->getTimestamp()),
+                $this->utc($existing->sourceUpdatedAt),
+            ));
+        }
+    }
+
+    /**
+     * @param array{line: int, row: EnrolmentRow, warning: ?string} $item
+     */
+    private function warn(ImportReport $report, array $item): void
+    {
+        if ($item['warning'] !== null) {
+            $report->warn($item['line'], $item['warning']);
+        }
     }
 
     /**
@@ -97,5 +165,10 @@ final class Importer
         }
 
         return sprintf('duplicate of line %d', $repeat['firstLine']);
+    }
+
+    private function utc(int $timestamp): string
+    {
+        return gmdate('Y-m-d\TH:i:s\Z', $timestamp);
     }
 }
