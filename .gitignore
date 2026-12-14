@@ -1,0 +1,18 @@
+# Local environment
+.env
+
+# PHP dependencies
+/vendor/
+
+# Node dependencies and build output
+/web/node_modules/
+/web/dist/
+
+# Runtime storage: uploaded files and preview caches
+/storage/
+
+# Editor and OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
