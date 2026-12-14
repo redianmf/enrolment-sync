@@ -7,17 +7,20 @@ namespace App\Tests\Integration;
 use App\Http\AppFactory;
 use App\Support\Clock;
 use App\Support\Config;
+use App\Support\SystemClock;
 use DateTimeImmutable;
 use DateTimeZone;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\UploadedFile;
 
 /**
- * The HTTP preview surface, driven through the application seam.
+ * The HTTP preview and apply surface, driven through the application seam.
  *
  * Uploads are real multipart-file objects and every request runs the real
  * Slim app against the real database. The assertions are about what a client
- * sees: the summary, the paged rows, the rejects CSV and the error envelope.
+ * sees: the summary, the paged rows, the rejects CSV, the apply result and the
+ * error envelope. Concurrency is exercised with two real PHP processes, so the
+ * serialising lock is proven through this surface too.
  */
 final class HttpPreviewTest extends IntegrationTestCase
 {
@@ -352,6 +355,127 @@ final class HttpPreviewTest extends IntegrationTestCase
         self::assertSame(['status' => 'ok'], $result['json']);
     }
 
+    public function testApplyWritesThePreviewedFileAndReportsTheCounts(): void
+    {
+        $this->import('contract/seed.csv');
+        $preview = $this->upload('contract/all_reasons.csv')['json'];
+
+        $result = $this->apply($preview['preview_id']);
+
+        self::assertSame(200, $result['status'], $result['body']);
+        self::assertSame('application/json; charset=utf-8', $result['headers']['Content-Type'][0]);
+        self::assertSame($preview['preview_id'], $result['json']['preview_id']);
+        self::assertSame($preview['summary'], $result['json']['summary']);
+        self::assertSame(3, $result['json']['written']);
+        self::assertSame(4, $this->storedCount());
+    }
+
+    public function testApplyingTheSamePreviewTwiceWritesNothingTheSecondTime(): void
+    {
+        $this->import('contract/seed.csv');
+        $id = $this->upload('contract/all_reasons.csv')['json']['preview_id'];
+
+        $first = $this->apply($id);
+        $second = $this->apply($id);
+
+        self::assertSame(3, $first['json']['written']);
+        self::assertSame(200, $second['status'], $second['body']);
+        self::assertSame(0, $second['json']['written']);
+        self::assertSame(0, $second['json']['summary']['actions']['create']);
+        self::assertSame(0, $second['json']['summary']['actions']['update']);
+        self::assertSame(4, $second['json']['summary']['actions']['unchanged']);
+        self::assertSame(4, $this->storedCount());
+    }
+
+    public function testTwoAppliesStartedTogetherProduceOneOrderedOutcome(): void
+    {
+        $this->import('contract/seed.csv');
+        $id = $this->upload('contract/all_reasons.csv', clock: new SystemClock())['json']['preview_id'];
+
+        $first = $this->startApply($id);
+        $second = $this->startApply($id);
+        $results = [$this->finishProcess($first), $this->finishProcess($second)];
+
+        $written = 0;
+        $created = 0;
+        $updated = 0;
+
+        foreach ($results as $result) {
+            self::assertSame(0, $result['exit'], $result['stderr']);
+
+            [$status, $body] = explode("\n", $result['stdout'], 2);
+            self::assertSame(200, (int) $status, $body);
+
+            $json = json_decode($body, true, flags: JSON_THROW_ON_ERROR);
+            $written += $json['written'];
+            $created += $json['summary']['actions']['create'];
+            $updated += $json['summary']['actions']['update'];
+        }
+
+        self::assertSame(3, $written, 'Exactly one apply may write the three changes.');
+        self::assertSame(2, $created, 'The two creates must not be duplicated.');
+        self::assertSame(1, $updated, 'The update must happen once.');
+        self::assertSame(4, $this->storedCount());
+    }
+
+    public function testApplyRefusesAMissingOrExpiredPreviewAsGone(): void
+    {
+        $missing = $this->apply(str_repeat('b', 32));
+
+        self::assertSame(410, $missing['status'], $missing['body']);
+        self::assertSame('preview_gone', $missing['json']['code']);
+
+        $this->import('contract/seed.csv');
+        $clock = $this->clock();
+        $id = $this->upload('contract/seed.csv', clock: $clock)['json']['preview_id'];
+        $sha = hash_file('sha256', $this->fixture('contract/seed.csv'));
+
+        $clock->advance(1801);
+        $expired = $this->apply($id, $clock);
+
+        self::assertSame(410, $expired['status'], $expired['body']);
+        self::assertSame('preview_gone', $expired['json']['code']);
+        self::assertFileDoesNotExist($this->previewsPath($id . '.json'));
+        self::assertFileDoesNotExist($this->previewsPath($id . '.jsonl'));
+        self::assertFileDoesNotExist($this->uploadsPath($sha . '.csv'));
+    }
+
+    public function testApplyRefusesWhenTheStoredUploadIsGoneOrChanged(): void
+    {
+        $this->import('contract/seed.csv');
+        $id = $this->upload('contract/all_reasons.csv')['json']['preview_id'];
+        $sha = hash_file('sha256', $this->fixture('contract/all_reasons.csv'));
+        $path = $this->uploadsPath($sha . '.csv');
+
+        file_put_contents($path, "email,first_name,last_name,course_code,role,status,starts_at,ends_at,source_updated_at\n");
+        $changed = $this->apply($id);
+
+        self::assertSame(409, $changed['status'], $changed['body']);
+        self::assertSame('preview_file_mismatch', $changed['json']['code']);
+        self::assertSame(2, $this->storedCount(), 'A mismatched upload must not write anything.');
+
+        unlink($path);
+        $gone = $this->apply($id);
+
+        self::assertSame(409, $gone['status'], $gone['body']);
+        self::assertSame('preview_file_mismatch', $gone['json']['code']);
+        self::assertSame(2, $this->storedCount());
+    }
+
+    public function testApplyIgnoresACorruptedPreviewCache(): void
+    {
+        $this->import('contract/seed.csv');
+        $id = $this->upload('contract/all_reasons.csv')['json']['preview_id'];
+
+        file_put_contents($this->previewsPath($id . '.jsonl'), "not a cached row\n");
+
+        $result = $this->apply($id);
+
+        self::assertSame(200, $result['status'], $result['body']);
+        self::assertSame(3, $result['json']['written']);
+        self::assertSame(4, $this->storedCount());
+    }
+
     /**
      * @param array<string, mixed> $query
      * @return array{status: int, headers: array<string, list<string>>, body: string, json: array<string, mixed>}
@@ -359,6 +483,67 @@ final class HttpPreviewTest extends IntegrationTestCase
     private function rows(string $id, array $query = []): array
     {
         return $this->send($this->clock(), 'GET', '/api/previews/' . $id . '/rows', $query);
+    }
+
+    /**
+     * @return array{status: int, headers: array<string, list<string>>, body: string, json: array<string, mixed>}
+     */
+    private function apply(string $id, ?Clock $clock = null): array
+    {
+        return $this->send($clock ?? $this->clock(), 'POST', '/api/previews/' . $id . '/apply');
+    }
+
+    /**
+     * Starts a separate PHP process that applies the preview through the same
+     * Slim application, so two requests can genuinely overlap.
+     *
+     * @return array{process: resource, pipes: array<int, resource>}
+     */
+    private function startApply(string $id): array
+    {
+        $code = <<<'PHP'
+require $argv[1] . '/vendor/autoload.php';
+$app = App\Http\AppFactory::create(App\Support\Config::fromEnvironment(), $argv[2]);
+$request = (new Slim\Psr7\Factory\ServerRequestFactory())
+    ->createServerRequest('POST', '/api/previews/' . $argv[3] . '/apply');
+$response = $app->handle($request);
+echo $response->getStatusCode(), "\n", (string) $response->getBody();
+PHP;
+
+        $process = proc_open(
+            [PHP_BINARY, '-r', $code, $this->root, $this->tempRoot, $id],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            $this->root,
+        );
+
+        self::assertIsResource($process, 'Unable to start an HTTP apply process.');
+
+        return ['process' => $process, 'pipes' => $pipes];
+    }
+
+    /**
+     * @param array{process: resource, pipes: array<int, resource>} $started
+     * @return array{exit: int, stdout: string, stderr: string}
+     */
+    private function finishProcess(array $started): array
+    {
+        $stdout = stream_get_contents($started['pipes'][1]);
+        $stderr = stream_get_contents($started['pipes'][2]);
+
+        fclose($started['pipes'][1]);
+        fclose($started['pipes'][2]);
+
+        return [
+            'exit' => proc_close($started['process']),
+            'stdout' => $stdout === false ? '' : $stdout,
+            'stderr' => $stderr === false ? '' : $stderr,
+        ];
+    }
+
+    private function storedCount(): int
+    {
+        return (int) $this->pdo->query('SELECT count(*) FROM enrolments')->fetchColumn();
     }
 
     /**
