@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Import;
 
+use App\Import\Classify\Reason;
 use App\Import\Csv\Reader;
+use App\Import\Resolve\InFileResolver;
 use App\Import\Row\Validator;
 use PDO;
 use PDOStatement;
@@ -12,11 +14,10 @@ use PDOStatement;
 /**
  * The only place that writes enrolments.
  *
- * A row must survive validation before it can reach storage, and a rejected
- * row is recorded against its 1-based data line so the report can point at the
- * exact input that needs fixing. Classification, reconciliation and the apply
- * transaction arrive in later tickets; keeping every write here means they
- * have one seam to replace.
+ * Classification happens in precedence order before anything is written: the
+ * whole file is indexed first, so a role conflict anywhere is visible at every
+ * line of the group, and a repeated row can lose to the earlier one. Only rows
+ * that survive every check reach storage.
  */
 final class Importer
 {
@@ -26,6 +27,7 @@ final class Importer
         private readonly PDO $pdo,
         private readonly Reader $reader,
         private readonly Validator $validator,
+        private readonly InFileResolver $resolver,
     ) {
         $this->insert = $this->pdo->prepare(
             'INSERT INTO enrolments
@@ -41,6 +43,7 @@ final class Importer
     public function import(string $path, bool $dryRun = false): ImportReport
     {
         $report = new ImportReport();
+        $resolution = $this->resolver->resolve($this->reader->read($path));
 
         foreach ($this->reader->read($path) as $line => $rawRow) {
             $report->rows++;
@@ -48,6 +51,24 @@ final class Importer
 
             if (!$outcome->isAccepted()) {
                 $report->reject($line, $outcome->reason, $outcome->detail);
+                continue;
+            }
+
+            $row = $outcome->row;
+
+            if ($resolution->hasRoleConflict($row->email, $row->courseCode)) {
+                $report->conflict($line, sprintf(
+                    'roles %s disagree for this person and course',
+                    implode(' and ', $resolution->rolesFor($row->email, $row->courseCode)),
+                ));
+                continue;
+            }
+
+            $repeat = $resolution->repeat($line);
+
+            if ($repeat !== null) {
+                $report->skip($line, $repeat['reason'], $this->repeatDetail($repeat));
+
                 continue;
             }
 
@@ -59,10 +80,22 @@ final class Importer
                 continue;
             }
 
-            $this->insert->execute($outcome->row->toSqlParameters());
+            $this->insert->execute($row->toSqlParameters());
             $report->written += $this->insert->rowCount();
         }
 
         return $report;
+    }
+
+    /**
+     * @param array{reason: Reason, firstLine: int} $repeat
+     */
+    private function repeatDetail(array $repeat): string
+    {
+        if ($repeat['reason'] === Reason::StaleSource) {
+            return sprintf('source_updated_at is older than line %d', $repeat['firstLine']);
+        }
+
+        return sprintf('duplicate of line %d', $repeat['firstLine']);
     }
 }

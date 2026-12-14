@@ -6,10 +6,13 @@ namespace App\Cli;
 
 use App\Database\Connection;
 use App\Database\SchemaInstaller;
+use App\Import\Classify\Action;
+use App\Import\Classify\Reason;
 use App\Import\Csv\Reader;
 use App\Import\ImportException;
 use App\Import\Importer;
 use App\Import\ImportReport;
+use App\Import\Resolve\InFileResolver;
 use App\Import\Row\Normalizer;
 use App\Import\Row\Validator;
 use App\Support\Config;
@@ -83,10 +86,15 @@ final class Application
             throw new ImportException(sprintf('The file is not readable: %s', $path));
         }
 
+        $validator = new Validator(
+            new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone)),
+        );
+
         $importer = new Importer(
             $this->pdo(),
             new Reader(),
-            new Validator(new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone))),
+            $validator,
+            new InFileResolver($validator),
         );
 
         try {
@@ -117,13 +125,19 @@ final class Application
         fwrite(STDOUT, sprintf('Rows rejected: %d%s', $report->rejected(), PHP_EOL));
 
         foreach ($report->rejects as $reject) {
-            fwrite(STDOUT, sprintf(
-                '  line %d: %s (%s)%s',
-                $reject['line'],
-                $reject['reason']->value,
-                $reject['detail'],
-                PHP_EOL,
-            ));
+            $this->renderClassification($reject);
+        }
+
+        fwrite(STDOUT, sprintf('Rows skipped: %d%s', $report->skipped(), PHP_EOL));
+
+        foreach ($report->skips as $skip) {
+            $this->renderClassification($skip);
+        }
+
+        fwrite(STDOUT, sprintf('Rows conflicted: %d%s', $report->conflicted(), PHP_EOL));
+
+        foreach ($report->conflicts as $conflict) {
+            $this->renderClassification($conflict);
         }
 
         if ($report->warnings === []) {
@@ -140,6 +154,20 @@ final class Application
                 PHP_EOL,
             ));
         }
+    }
+
+    /**
+     * @param array{line: int, action: Action, reason: Reason, detail: string} $classification
+     */
+    private function renderClassification(array $classification): void
+    {
+        fwrite(STDOUT, sprintf(
+            '  line %d: %s (%s)%s',
+            $classification['line'],
+            $classification['reason']->value,
+            $classification['detail'],
+            PHP_EOL,
+        ));
     }
 
     /**
