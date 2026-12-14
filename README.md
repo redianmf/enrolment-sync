@@ -64,6 +64,8 @@ the environment; nothing is hard-coded.
 | `DB_USER` | `sync` | database user |
 | `DB_PASSWORD` | `sync` | database password |
 | `APP_TIMEZONE` | `Pacific/Auckland` | how offset-less source timestamps are read |
+| `PREVIEW_TTL_MINUTES` | `30` | how long an uploaded preview stays available |
+| `MAX_UPLOAD_BYTES` | `64000000` | ceiling for a preview upload, enforced on the file itself |
 
 Timestamps are stored in UTC. Emails are stored lowercased, because email
 identifies a person.
