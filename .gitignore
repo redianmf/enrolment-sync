@@ -7,6 +7,9 @@
 # Node dependencies and build output
 /web/node_modules/
 /web/dist/
+/web/test-results/
+/web/playwright-report/
+/web/coverage/
 
 # Runtime storage: uploaded files and preview caches
 /storage/

@@ -1,4 +1,4 @@
-.PHONY: up down build migrate test test-stop cli
+.PHONY: up down build migrate test test-web e2e test-stop cli
 
 up:
 	docker compose up -d --build
@@ -14,6 +14,15 @@ migrate:
 
 test:
 	docker compose run --rm api vendor/bin/phpunit
+
+test-web:
+	docker compose run --rm web sh -c "npm run typecheck && npm run lint && npm test"
+
+# Browser test runs on the host (needs Node and a Playwright browser):
+#   npm --prefix web install && npx --prefix web playwright install chromium
+# with `docker compose up -d --build` running first.
+e2e:
+	npm --prefix web run test:e2e
 
 cli:
 	docker compose run --rm api php bin/sync $(ARGS)
