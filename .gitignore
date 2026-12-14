@@ -11,6 +11,9 @@
 # Runtime storage: uploaded files and preview caches
 /storage/
 
+# Test artefacts
+/.phpunit.cache/
+
 # Editor and OS noise
 .idea/
 .vscode/
