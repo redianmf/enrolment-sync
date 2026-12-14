@@ -42,8 +42,46 @@ final class ImportReport
     /** @var list<array{line: int, detail: string}> */
     public array $warnings = [];
 
+    /**
+     * One entry per data row, keyed by 1-based data line. Parallel arrays keep
+     * a 200,000-row report well inside the memory limit.
+     *
+     * @var array<int, Action>
+     */
+    public array $actions = [];
+
+    /** @var array<int, Reason> */
+    public array $reasons = [];
+
+    public function classify(int $line, Action $action, Reason $reason): void
+    {
+        $this->actions[$line] = $action;
+        $this->reasons[$line] = $reason;
+    }
+
+    /**
+     * @return list<array{line: int, action: Action, reason: Reason}>
+     */
+    public function classifications(): array
+    {
+        ksort($this->actions);
+        $classifications = [];
+
+        foreach ($this->actions as $line => $action) {
+            $classifications[] = [
+                'line' => $line,
+                'action' => $action,
+                'reason' => $this->reasons[$line],
+            ];
+        }
+
+        return $classifications;
+    }
+
     public function reject(int $line, Reason $reason, string $detail): void
     {
+        $this->classify($line, Action::Skip, $reason);
+
         $this->rejects[] = [
             'line' => $line,
             'action' => Action::Skip,
@@ -54,6 +92,8 @@ final class ImportReport
 
     public function skip(int $line, Reason $reason, string $detail): void
     {
+        $this->classify($line, Action::Skip, $reason);
+
         $this->skips[] = [
             'line' => $line,
             'action' => Action::Skip,
@@ -64,6 +104,8 @@ final class ImportReport
 
     public function conflict(int $line, string $detail): void
     {
+        $this->classify($line, Action::Conflict, Reason::RoleConflictInFile);
+
         $this->conflicts[] = [
             'line' => $line,
             'action' => Action::Conflict,

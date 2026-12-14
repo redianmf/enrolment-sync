@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Import;
 
+use App\Import\Classify\Action;
 use App\Import\Classify\Reason;
 use App\Import\Csv\Reader;
 use App\Import\Repository\EnrolmentRepository;
@@ -138,6 +139,7 @@ final class Importer
 
             if ($existing === null) {
                 $report->created++;
+                $report->classify($item['line'], Action::Create, Reason::Ok);
 
                 if (!$dryRun && $this->repository->create($row)) {
                     $report->written++;
@@ -150,6 +152,7 @@ final class Importer
 
             if ($existing->matches($row)) {
                 $report->unchanged++;
+                $report->classify($item['line'], Action::Unchanged, Reason::Ok);
                 $this->warn($report, $item);
 
                 continue;
@@ -157,6 +160,7 @@ final class Importer
 
             if ($row->sourceUpdatedAt->getTimestamp() >= $existing->sourceUpdatedAt) {
                 $report->updated++;
+                $report->classify($item['line'], Action::Update, Reason::Ok);
 
                 if (!$dryRun && $this->repository->update($row)) {
                     $report->written++;

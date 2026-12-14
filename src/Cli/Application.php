@@ -114,9 +114,31 @@ final class Application
             throw $exception;
         }
 
-        $this->renderReport($report, $options['dryRun']);
+        if ($options['format'] === 'json') {
+            $this->renderJson($report);
+        } else {
+            $this->renderReport($report, $options['dryRun']);
+        }
 
         return 0;
+    }
+
+    private function renderJson(ImportReport $report): void
+    {
+        $rows = [];
+
+        foreach ($report->classifications() as $classification) {
+            $rows[] = [
+                'line' => $classification['line'],
+                'action' => $classification['action']->value,
+                'reason' => $classification['reason']->value,
+            ];
+        }
+
+        fwrite(STDOUT, json_encode(
+            ['rows' => $rows],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+        ) . PHP_EOL);
     }
 
     private function renderReport(ImportReport $report, bool $dryRun): void
@@ -181,18 +203,43 @@ final class Application
 
     /**
      * @param list<string> $arguments
-     * @return array{file: string, dryRun: bool}|null
+     * @return array{file: string, dryRun: bool, format: string}|null
      */
     private function parseImportOptions(array $arguments): ?array
     {
         $file = null;
         $dryRun = false;
+        $format = 'text';
 
         for ($index = 0; $index < count($arguments); $index++) {
             $argument = $arguments[$index];
 
             if ($argument === '--dry-run') {
                 $dryRun = true;
+                continue;
+            }
+
+            if ($argument === '--format') {
+                $format = $arguments[++$index] ?? '';
+
+                if (!$this->isFormat($format)) {
+                    $this->unknownFormat($format);
+
+                    return null;
+                }
+
+                continue;
+            }
+
+            if (str_starts_with($argument, '--format=')) {
+                $format = substr($argument, strlen('--format='));
+
+                if (!$this->isFormat($format)) {
+                    $this->unknownFormat($format);
+
+                    return null;
+                }
+
                 continue;
             }
 
@@ -220,7 +267,18 @@ final class Application
             return null;
         }
 
-        return ['file' => $file, 'dryRun' => $dryRun];
+        return ['file' => $file, 'dryRun' => $dryRun, 'format' => $format];
+    }
+
+    private function isFormat(string $format): bool
+    {
+        return in_array($format, ['json', 'text'], true);
+    }
+
+    private function unknownFormat(string $format): void
+    {
+        fwrite(STDERR, sprintf("Unknown format: %s (expected json or text)%s", $format, PHP_EOL));
+        $this->usage(STDERR, 2);
     }
 
     private function unknownCommand(string $command): int
@@ -238,7 +296,7 @@ final class Application
         fwrite($stream, <<<TEXT
             Usage:
               php bin/sync create-schema
-              php bin/sync import --file <csv> [--dry-run]
+              php bin/sync import --file <csv> [--dry-run] [--format=json|text]
 
             TEXT);
 
