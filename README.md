@@ -23,8 +23,17 @@ docker compose up -d --build
 docker compose run --rm api php bin/sync import --file sample/enrolments_sample.csv
 ```
 
-This starts PostgreSQL, creates the schema, and serves the API on
-<http://localhost:8000/health>.
+This starts PostgreSQL, creates the schema, serves the API on
+<http://localhost:8000/health>, and serves the web UI on
+<http://localhost:5173>. The UI uploads a file, shows the preview — including
+how many enrolments an apply would delete — and applies it only after that
+review.
+
+For the API alone:
+
+```sh
+curl -F file=@sample/enrolments_sample.csv http://localhost:8000/api/previews
+```
 
 ## CLI
 
@@ -45,11 +54,22 @@ run inside a running container with `docker compose exec api ...`.
 ## Tests
 
 ```sh
-make test
+make test        # PHP integration suite against a real PostgreSQL
+make test-web    # typecheck, lint and component tests for the web UI
+make e2e         # one Playwright browser flow (host Node + browser required)
 ```
 
-The suite runs against a real PostgreSQL instance — there are no database mocks,
-because the behaviour under test includes SQL constraints and transactions.
+The PHP suite runs against a real PostgreSQL instance — there are no database
+mocks, because the behaviour under test includes SQL constraints and
+transactions. The web tests mock only the HTTP client seam; the Playwright
+flow runs against the real API and database.
+
+To work on the UI with a host Node instead of the container:
+
+```sh
+npm --prefix web install
+npm --prefix web run dev   # http://localhost:5173, proxies /api to :8000
+```
 
 ## Configuration
 
@@ -75,6 +95,8 @@ identifies a person.
 - `bin/sync` — CLI entry point
 - `src/Import` — the import core (framework-free)
 - `src/Cli` — CLI adapter
+- `src/Http` — HTTP API (Slim) over the same core
+- `web/` — Vite + React + TypeScript client
 - `db/schema.sql` — idempotent schema, applied by `create-schema`
 - `fixtures/` — deliberately messy CSV fixtures used by the tests
 - `.scratch/enrolment-sync/` — spec and tickets for the remaining work
