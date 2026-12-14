@@ -446,8 +446,9 @@ final class PreviewController
     }
 
     /**
-     * Streaming UTF-8 validation, including the rule that a NUL byte is not
-     * valid text for PostgreSQL. No chunk-boundary false positives.
+     * Streaming UTF-8 validation in C-speed chunks, carrying a sequence split
+     * across a chunk boundary into the next chunk. A NUL byte is also rejected:
+     * it is valid UTF-8 but not valid PostgreSQL text.
      */
     private function isUtf8(string $path): bool
     {
@@ -458,9 +459,7 @@ final class PreviewController
         }
 
         try {
-            $needed = 0;
-            $minimum = 0x80;
-            $maximum = 0xBF;
+            $carry = '';
 
             while (!feof($handle)) {
                 $chunk = fread($handle, 65536);
@@ -469,84 +468,52 @@ final class PreviewController
                     return false;
                 }
 
-                $length = strlen($chunk);
+                $data = $carry . $chunk;
+                $tail = $this->incompleteUtf8TailLength($data);
+                $validPart = $tail === 0 ? $data : substr($data, 0, -$tail);
+                $carry = $tail === 0 ? '' : substr($data, -$tail);
 
-                for ($index = 0; $index < $length; $index++) {
-                    $byte = ord($chunk[$index]);
-
-                    if ($needed > 0) {
-                        if ($byte < $minimum || $byte > $maximum) {
-                            return false;
-                        }
-
-                        $needed--;
-                        $minimum = 0x80;
-                        $maximum = 0xBF;
-
-                        continue;
-                    }
-
-                    if ($byte === 0x00) {
-                        return false;
-                    }
-
-                    if ($byte <= 0x7F) {
-                        continue;
-                    }
-
-                    if ($byte >= 0xC2 && $byte <= 0xDF) {
-                        $needed = 1;
-
-                        continue;
-                    }
-
-                    if ($byte === 0xE0) {
-                        $needed = 2;
-                        $minimum = 0xA0;
-
-                        continue;
-                    }
-
-                    if (($byte >= 0xE1 && $byte <= 0xEC) || $byte === 0xEE || $byte === 0xEF) {
-                        $needed = 2;
-
-                        continue;
-                    }
-
-                    if ($byte === 0xED) {
-                        $needed = 2;
-                        $maximum = 0x9F;
-
-                        continue;
-                    }
-
-                    if ($byte === 0xF0) {
-                        $needed = 3;
-                        $minimum = 0x90;
-
-                        continue;
-                    }
-
-                    if ($byte >= 0xF1 && $byte <= 0xF3) {
-                        $needed = 3;
-
-                        continue;
-                    }
-
-                    if ($byte === 0xF4) {
-                        $needed = 3;
-                        $maximum = 0x8F;
-
-                        continue;
-                    }
-
+                if (!$this->isValidUtf8Text($validPart)) {
                     return false;
                 }
             }
 
-            return $needed === 0;
+            return $carry === '' || $this->isValidUtf8Text($carry);
         } finally {
             fclose($handle);
         }
+    }
+
+    private function isValidUtf8Text(string $text): bool
+    {
+        return !str_contains($text, "\0") && mb_check_encoding($text, 'UTF-8');
+    }
+
+    /**
+     * Length of a possibly incomplete multibyte sequence at the end of $data
+     * (0 when the last sequence is complete), so it can be carried over.
+     */
+    private function incompleteUtf8TailLength(string $data): int
+    {
+        $length = strlen($data);
+
+        for ($index = $length - 1; $index >= max(0, $length - 4); $index--) {
+            $byte = ord($data[$index]);
+
+            if ($byte >= 0x80 && $byte <= 0xBF) {
+                continue;
+            }
+
+            if ($byte < 0x80) {
+                return 0;
+            }
+
+            $expected = $byte >= 0xF0 ? 4 : ($byte >= 0xE0 ? 3 : 2);
+            $present = $length - $index;
+
+            return $present < $expected ? $present : 0;
+        }
+
+        return 0;
     }
 }
