@@ -1,0 +1,8 @@
+vendor/
+web/node_modules/
+web/dist/
+storage/
+.git/
+.scratch/
+.phpunit.cache/
+.env
