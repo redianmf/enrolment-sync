@@ -1,0 +1,4 @@
+email,first_name,last_name,course_code,role,status,starts_at,ends_at,source_updated_at
+user1@example.com,Linh,Nakamura,PHY210,student,active,2026-03-11T09:00:00,2026-11-11T17:00:00,2026-02-11T08:00:00
+user2@example.com,Omar,Doe,BIO150,assistant,active,2026-03-27T09:00:00,2026-11-27T17:00:00,2026-02-27T08:00:00
+USER3@EXAMPLE.COM,Minh,Smith,CS101, teacher ,suspended,2026-03-17T09:00:00,2026-11-17T17:00:00,2026-02-17T08:00:00
