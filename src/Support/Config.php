@@ -15,6 +15,8 @@ final readonly class Config
         public string $appTimezone,
         public string $previewCacheDir = 'storage/previews',
         public string $uploadDir = 'storage/uploads',
+        public string $mcpStateDir = 'storage/mcp',
+        public string $appKey = '',
         public int $previewTtlSeconds = 1800,
         public int $maxUploadBytes = 64_000_000,
     ) {
@@ -33,6 +35,8 @@ final readonly class Config
             appTimezone: self::env('APP_TIMEZONE', 'Pacific/Auckland'),
             previewCacheDir: self::env('PREVIEW_CACHE_DIR', 'storage/previews'),
             uploadDir: self::env('UPLOAD_DIR', 'storage/uploads'),
+            mcpStateDir: self::env('MCP_STATE_DIR', 'storage/mcp'),
+            appKey: getenv('APP_KEY') ?: '',
             previewTtlSeconds: $ttlSeconds === false || $ttlSeconds === ''
                 ? max(0, (int) self::env('PREVIEW_TTL_MINUTES', '30')) * 60
                 : max(0, (int) $ttlSeconds),
