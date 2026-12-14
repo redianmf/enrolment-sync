@@ -13,11 +13,17 @@ final readonly class Config
         public string $dbUser,
         public string $dbPassword,
         public string $appTimezone,
+        public string $previewCacheDir = 'storage/previews',
+        public string $uploadDir = 'storage/uploads',
+        public int $previewTtlSeconds = 1800,
+        public int $maxUploadBytes = 64_000_000,
     ) {
     }
 
     public static function fromEnvironment(): self
     {
+        $ttlSeconds = getenv('PREVIEW_TTL_SECONDS');
+
         return new self(
             dbHost: self::env('DB_HOST', 'db'),
             dbPort: (int) self::env('DB_PORT', '5432'),
@@ -25,6 +31,12 @@ final readonly class Config
             dbUser: self::env('DB_USER', 'sync'),
             dbPassword: self::env('DB_PASSWORD', 'sync'),
             appTimezone: self::env('APP_TIMEZONE', 'Pacific/Auckland'),
+            previewCacheDir: self::env('PREVIEW_CACHE_DIR', 'storage/previews'),
+            uploadDir: self::env('UPLOAD_DIR', 'storage/uploads'),
+            previewTtlSeconds: $ttlSeconds === false || $ttlSeconds === ''
+                ? max(0, (int) self::env('PREVIEW_TTL_MINUTES', '30')) * 60
+                : max(0, (int) $ttlSeconds),
+            maxUploadBytes: max(0, (int) self::env('MAX_UPLOAD_BYTES', '64000000')),
         );
     }
 
