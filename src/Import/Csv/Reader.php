@@ -48,7 +48,7 @@ final class Reader
     ];
 
     /**
-     * @return Generator<int, array<string, string>>
+     * @return Generator<int, CsvRow>
      */
     public function read(string $path): Generator
     {
@@ -65,7 +65,8 @@ final class Reader
                 throw new ImportException('The file is empty: no header row found.');
             }
 
-            $columnIndexes = $this->columnIndexes($this->parseHeader($headerLine));
+            $header = $this->headerParts($headerLine);
+            $columnIndexes = $this->columnIndexes($header['canonical']);
             $line = 0;
 
             while (($record = fgetcsv($handle, null, ',', '"', '')) !== false) {
@@ -75,7 +76,7 @@ final class Reader
 
                 $line++;
 
-                yield $line => $this->mapRecord($record, $columnIndexes);
+                yield $line => $this->mapRecord($record, $columnIndexes, $header['source']);
             }
         } finally {
             fclose($handle);
@@ -83,14 +84,45 @@ final class Reader
     }
 
     /**
+     * The exporter's own header names, in source order.
+     *
+     * Preview rejects are written back with these names so the exporting team
+     * receives the columns it sent.
+     *
      * @return list<string>
      */
-    private function parseHeader(string $line): array
+    public function header(string $path): array
+    {
+        $handle = @fopen($path, 'rb');
+
+        if ($handle === false) {
+            throw new ImportException(sprintf('Unable to open the file: %s', $path));
+        }
+
+        try {
+            $headerLine = fgets($handle);
+
+            if ($headerLine === false) {
+                throw new ImportException('The file is empty: no header row found.');
+            }
+
+            return $this->headerParts($headerLine)['source'];
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * @return array{source: list<string>, canonical: list<string>}
+     */
+    private function headerParts(string $line): array
     {
         $line = rtrim($this->stripByteOrderMark($line), "\r\n");
         $headers = str_getcsv($line, ',', '"', '');
+        $source = array_map(static fn (string $header): string => trim($header), $headers);
+        $canonical = array_map(fn (string $header): string => $this->normaliseHeader($header), $source);
 
-        return array_map(fn (string $header): string => $this->normaliseHeader($header), $headers);
+        return ['source' => $source, 'canonical' => $canonical];
     }
 
     private function stripByteOrderMark(string $line): string
@@ -160,16 +192,22 @@ final class Reader
     /**
      * @param list<string|null> $record
      * @param array<string, int> $columnIndexes
-     * @return array<string, string>
+     * @param list<string> $sourceHeaders
      */
-    private function mapRecord(array $record, array $columnIndexes): array
+    private function mapRecord(array $record, array $columnIndexes, array $sourceHeaders): CsvRow
     {
-        $row = [];
+        $values = [];
 
         foreach (self::REQUIRED_COLUMNS as $column) {
-            $row[$column] = trim((string) ($record[$columnIndexes[$column]] ?? ''));
+            $values[$column] = trim((string) ($record[$columnIndexes[$column]] ?? ''));
         }
 
-        return $row;
+        $raw = [];
+
+        foreach ($sourceHeaders as $index => $_) {
+            $raw[] = (string) ($record[$index] ?? '');
+        }
+
+        return new CsvRow($values, $raw);
     }
 }

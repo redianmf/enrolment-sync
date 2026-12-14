@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Import\Resolve;
 
 use App\Import\Classify\Reason;
+use App\Import\Csv\CsvRow;
 use App\Import\Row\Validator;
 
 /**
@@ -25,7 +26,7 @@ final class InFileResolver
     }
 
     /**
-     * @param iterable<int, array<string, string>> $rows
+     * @param iterable<int, CsvRow> $rows
      */
     public function resolve(iterable $rows): ResolutionIndex
     {
@@ -33,8 +34,8 @@ final class InFileResolver
         $firstSeen = [];
         $repeats = [];
 
-        foreach ($rows as $line => $rawRow) {
-            $outcome = $this->validator->validate($rawRow);
+        foreach ($rows as $line => $csvRow) {
+            $outcome = $this->validator->validate($csvRow->values);
 
             if (!$outcome->isAccepted()) {
                 continue;

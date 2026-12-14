@@ -6,6 +6,7 @@ namespace App\Import;
 
 use App\Import\Classify\Action;
 use App\Import\Classify\Reason;
+use App\Import\Csv\CsvRow;
 use App\Import\Csv\Reader;
 use App\Import\Repository\EnrolmentRepository;
 use App\Import\Resolve\InFileResolver;
@@ -27,6 +28,10 @@ use App\Import\Transaction\ImportTransaction;
  * An apply runs all of that inside one transaction and one advisory lock. A
  * dry run performs the same classification and counts deletions without
  * acquiring the lock or writing anything.
+ *
+ * Every decided row is also offered to an optional observer, in file order.
+ * Decisions that need no database lookup wait in the same bounded buffer as
+ * the rows that do, so observation order never depends on batch boundaries.
  */
 final class Importer
 {
@@ -41,24 +46,25 @@ final class Importer
     ) {
     }
 
-    public function import(string $path, bool $dryRun = false): ImportReport
+    public function import(string $path, bool $dryRun = false, ?ImportObserver $observer = null): ImportReport
     {
         if ($dryRun) {
-            return $this->classify($path, true);
+            return $this->classify($path, true, $observer);
         }
 
-        return $this->transaction->run(fn (): ImportReport => $this->classify($path, false));
+        return $this->transaction->run(fn (): ImportReport => $this->classify($path, false, $observer));
     }
 
-    private function classify(string $path, bool $dryRun): ImportReport
+    private function classify(string $path, bool $dryRun, ?ImportObserver $observer): ImportReport
     {
         $report = new ImportReport();
         $resolution = $this->resolver->resolve($this->reader->read($path));
-        $batch = [];
+        $pending = [];
         $protectedKeys = [];
 
-        foreach ($this->reader->read($path) as $line => $rawRow) {
+        foreach ($this->reader->read($path) as $line => $csvRow) {
             $report->rows++;
+            $rawRow = $csvRow->values;
 
             // Protect before validation: a row that cannot be applied must
             // still never authorise deleting the enrolment it names.
@@ -72,40 +78,69 @@ final class Importer
 
             if (!$outcome->isAccepted()) {
                 $report->reject($line, $outcome->reason, $outcome->detail);
+                $pending[] = [
+                    'line' => $line,
+                    'source' => $csvRow,
+                    'row' => null,
+                    'action' => Action::Skip,
+                    'reason' => $outcome->reason,
+                    'detail' => $outcome->detail,
+                ];
+                $pending = $this->flushIfFull($pending, $report, $dryRun, $observer);
+
                 continue;
             }
 
             $row = $outcome->row;
 
             if ($resolution->hasRoleConflict($row->email, $row->courseCode)) {
-                $report->conflict($line, sprintf(
+                $detail = sprintf(
                     'roles %s disagree for this person and course',
                     implode(' and ', $resolution->rolesFor($row->email, $row->courseCode)),
-                ));
+                );
+                $report->conflict($line, $detail);
+                $pending[] = [
+                    'line' => $line,
+                    'source' => $csvRow,
+                    'row' => null,
+                    'action' => Action::Conflict,
+                    'reason' => Reason::RoleConflictInFile,
+                    'detail' => $detail,
+                ];
+                $pending = $this->flushIfFull($pending, $report, $dryRun, $observer);
+
                 continue;
             }
 
             $repeat = $resolution->repeat($line);
 
             if ($repeat !== null) {
-                $report->skip($line, $repeat['reason'], $this->repeatDetail($repeat));
+                $detail = $this->repeatDetail($repeat);
+                $report->skip($line, $repeat['reason'], $detail);
+                $pending[] = [
+                    'line' => $line,
+                    'source' => $csvRow,
+                    'row' => null,
+                    'action' => Action::Skip,
+                    'reason' => $repeat['reason'],
+                    'detail' => $detail,
+                ];
+                $pending = $this->flushIfFull($pending, $report, $dryRun, $observer);
 
                 continue;
             }
 
-            $batch[] = [
+            $pending[] = [
                 'line' => $line,
+                'source' => $csvRow,
                 'row' => $row,
                 'warning' => $outcome->warning,
             ];
 
-            if (count($batch) >= self::BATCH_SIZE) {
-                $this->classifyBatch($batch, $report, $dryRun);
-                $batch = [];
-            }
+            $pending = $this->flushIfFull($pending, $report, $dryRun, $observer);
         }
 
-        $this->classifyBatch($batch, $report, $dryRun);
+        $this->flush($pending, $report, $dryRun, $observer);
 
         $report->deleted = $dryRun
             ? $this->repository->countAbsent($protectedKeys)
@@ -115,77 +150,166 @@ final class Importer
     }
 
     /**
-     * @param list<array{line: int, row: EnrolmentRow, warning: ?string}> $batch
+     * @param list<array<string, mixed>> $pending
+     * @return list<array<string, mixed>>
      */
-    private function classifyBatch(array $batch, ImportReport $report, bool $dryRun): void
-    {
-        if ($batch === []) {
+    private function flushIfFull(
+        array $pending,
+        ImportReport $report,
+        bool $dryRun,
+        ?ImportObserver $observer,
+    ): array {
+        if (count($pending) < self::BATCH_SIZE) {
+            return $pending;
+        }
+
+        $this->flush($pending, $report, $dryRun, $observer);
+
+        return [];
+    }
+
+    /**
+     * Resolves stored state for every accepted row in the buffer, then emits
+     * all decisions in the order they appeared in the file.
+     *
+     * @param list<array<string, mixed>> $pending
+     */
+    private function flush(
+        array $pending,
+        ImportReport $report,
+        bool $dryRun,
+        ?ImportObserver $observer,
+    ): void {
+        if ($pending === []) {
             return;
         }
 
-        $keys = array_map(
-            static fn (array $item): array => [
-                'email' => $item['row']->email,
-                'course_code' => $item['row']->courseCode,
-            ],
-            $batch,
-        );
+        $accepted = array_values(array_filter(
+            $pending,
+            static fn (array $item): bool => $item['row'] instanceof EnrolmentRow,
+        ));
 
-        $stored = $this->repository->findByKeys($keys);
+        $stored = [];
 
-        foreach ($batch as $item) {
-            $row = $item['row'];
-            $existing = $stored[StoredEnrolment::key($row->email, $row->courseCode)] ?? null;
+        if ($accepted !== []) {
+            $keys = array_map(
+                static fn (array $item): array => [
+                    'email' => $item['row']->email,
+                    'course_code' => $item['row']->courseCode,
+                ],
+                $accepted,
+            );
+            $stored = $this->repository->findByKeys($keys);
+        }
 
-            if ($existing === null) {
-                $report->created++;
-                $report->classify($item['line'], Action::Create, Reason::Ok);
-
-                if (!$dryRun && $this->repository->create($row)) {
-                    $report->written++;
-                }
-
-                $this->warn($report, $item);
-
-                continue;
-            }
-
-            if ($existing->matches($row)) {
-                $report->unchanged++;
-                $report->classify($item['line'], Action::Unchanged, Reason::Ok);
-                $this->warn($report, $item);
+        foreach ($pending as $item) {
+            if (!$item['row'] instanceof EnrolmentRow) {
+                $this->observe(
+                    $observer,
+                    $item['line'],
+                    $item['action'],
+                    $item['reason'],
+                    $item['detail'],
+                    $item['source'],
+                );
 
                 continue;
             }
 
-            if ($row->sourceUpdatedAt->getTimestamp() >= $existing->sourceUpdatedAt) {
-                $report->updated++;
-                $report->classify($item['line'], Action::Update, Reason::Ok);
-
-                if (!$dryRun && $this->repository->update($row)) {
-                    $report->written++;
-                }
-
-                $this->warn($report, $item);
-
-                continue;
-            }
-
-            $report->skip($item['line'], Reason::StaleSource, sprintf(
-                'source_updated_at %s is older than stored %s',
-                $this->utc($row->sourceUpdatedAt->getTimestamp()),
-                $this->utc($existing->sourceUpdatedAt),
-            ));
+            $this->classifyAccepted(
+                $item['line'],
+                $item['row'],
+                $item['source'],
+                $item['warning'] ?? null,
+                $stored,
+                $report,
+                $dryRun,
+                $observer,
+            );
         }
     }
 
     /**
-     * @param array{line: int, row: EnrolmentRow, warning: ?string} $item
+     * @param array<string, StoredEnrolment> $stored
      */
-    private function warn(ImportReport $report, array $item): void
+    private function classifyAccepted(
+        int $line,
+        EnrolmentRow $row,
+        CsvRow $source,
+        ?string $warning,
+        array $stored,
+        ImportReport $report,
+        bool $dryRun,
+        ?ImportObserver $observer,
+    ): void {
+        $existing = $stored[StoredEnrolment::key($row->email, $row->courseCode)] ?? null;
+
+        if ($existing === null) {
+            $report->created++;
+            $report->classify($line, Action::Create, Reason::Ok);
+            $this->observe($observer, $line, Action::Create, Reason::Ok, 'new enrolment', $source, $warning);
+
+            if (!$dryRun && $this->repository->create($row)) {
+                $report->written++;
+            }
+
+            $this->warn($report, $line, $warning);
+
+            return;
+        }
+
+        if ($existing->matches($row)) {
+            $report->unchanged++;
+            $report->classify($line, Action::Unchanged, Reason::Ok);
+            $this->observe(
+                $observer,
+                $line,
+                Action::Unchanged,
+                Reason::Ok,
+                'matches the stored enrolment',
+                $source,
+                $warning,
+            );
+            $this->warn($report, $line, $warning);
+
+            return;
+        }
+
+        if ($row->sourceUpdatedAt->getTimestamp() >= $existing->sourceUpdatedAt) {
+            $report->updated++;
+            $report->classify($line, Action::Update, Reason::Ok);
+            $this->observe(
+                $observer,
+                $line,
+                Action::Update,
+                Reason::Ok,
+                'replaces the stored enrolment',
+                $source,
+                $warning,
+            );
+
+            if (!$dryRun && $this->repository->update($row)) {
+                $report->written++;
+            }
+
+            $this->warn($report, $line, $warning);
+
+            return;
+        }
+
+        $detail = sprintf(
+            'source_updated_at %s is older than stored %s',
+            $this->utc($row->sourceUpdatedAt->getTimestamp()),
+            $this->utc($existing->sourceUpdatedAt),
+        );
+        $report->skip($line, Reason::StaleSource, $detail);
+        $this->observe($observer, $line, Action::Skip, Reason::StaleSource, $detail, $source, $warning);
+    }
+
+    private function warn(ImportReport $report, int $line, ?string $warning): void
     {
-        if ($item['warning'] !== null) {
-            $report->warn($item['line'], $item['warning']);
+        if ($warning !== null) {
+            $report->warn($line, $warning);
         }
     }
 
@@ -199,6 +323,18 @@ final class Importer
         }
 
         return sprintf('duplicate of line %d', $repeat['firstLine']);
+    }
+
+    private function observe(
+        ?ImportObserver $observer,
+        int $line,
+        Action $action,
+        Reason $reason,
+        string $detail,
+        CsvRow $source,
+        ?string $warning = null,
+    ): void {
+        $observer?->row(new ClassifiedRow($line, $action, $reason, $detail, $warning, $source));
     }
 
     private function utc(int $timestamp): string

@@ -127,6 +127,28 @@ final class ImportReport
         return count($this->rejects);
     }
 
+    /**
+     * One count per action, including validation rejects in `skip`.
+     *
+     * @return array{create: int, update: int, unchanged: int, skip: int, conflict: int}
+     */
+    public function actionCounts(): array
+    {
+        $counts = [
+            'create' => 0,
+            'update' => 0,
+            'unchanged' => 0,
+            'skip' => 0,
+            'conflict' => 0,
+        ];
+
+        foreach ($this->actions as $action) {
+            $counts[$action->value]++;
+        }
+
+        return $counts;
+    }
+
     public function skipped(): int
     {
         return count($this->skips);
