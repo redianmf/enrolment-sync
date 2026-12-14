@@ -9,6 +9,7 @@ use App\Import\Importer;
 use App\Import\Resolve\InFileResolver;
 use App\Import\Row\Normalizer;
 use App\Import\Row\Validator;
+use App\Repository\PdoEnrolmentRepository;
 use DateTimeZone;
 
 /**
@@ -111,10 +112,10 @@ final class InFileResolutionTest extends IntegrationTestCase
         try {
             $validator = new Validator(new Normalizer(new DateTimeZone('Pacific/Auckland')));
             $importer = new Importer(
-                $this->pdo,
                 new Reader(),
                 $validator,
                 new InFileResolver($validator),
+                new PdoEnrolmentRepository($this->pdo),
             );
 
             memory_reset_peak_usage();
