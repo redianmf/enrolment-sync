@@ -1,7 +1,8 @@
 # Enrolment Sync
 
 Loads student information system (SIS) enrolment exports into PostgreSQL
-through one import core, shared by a web UI, a CLI and an HTTP API.
+through one import core, shared by a web UI, a CLI and an HTTP API, plus an
+MCP server over stdio for agent callers.
 
 ```
 upload → parse → validate → diff preview → apply
@@ -144,6 +145,39 @@ Previews expire after `PREVIEW_TTL_MINUTES` (default 30); expiry deletes
 the cached rows and the stored upload. There is no authentication — see
 [Limitations](#limitations).
 
+## MCP server
+
+An optional Model Context Protocol server over stdio exposes the same core
+as two tools, so an agent must look before it writes:
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `preview_import` | `path` | `{preview_id, filename, summary, expires_at, token}` — classifies without writing, and issues a single-use token bound to that file's SHA-256 and expiry. |
+| `apply_import` | `path`, `token` | `{preview_id, summary, written}` — the same counts as the other surfaces. Refuses with a clear message when the token is missing, malformed, wrongly signed, expired, for a different file, or already used. |
+
+Tokens are HMAC-SHA256-signed with `APP_KEY` (see Configuration; the tools
+refuse to run without it). They expire with the preview TTL and are
+single-use across restarts (spent tokens are recorded under
+`storage/mcp/`). A failed call never terminates the server.
+
+Run it (set a long random `APP_KEY` in `.env` first), speaking
+newline-delimited JSON-RPC 2.0 on stdin/stdout:
+
+```sh
+docker compose run --rm -T mcp
+```
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-client","version":"1.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"preview_import","arguments":{"path":"/app/sample/enrolments_sample.csv"}}}
+```
+
+Paths are paths **inside the container** (the repository is mounted at
+`/app`), so `/app/sample/enrolments_sample.csv` works while a host path
+does not. With a host PHP instead, `php bin/mcp` speaks the same protocol
+with host paths.
+
 ## Input CSV
 
 - Comma-delimited, UTF-8 (HTTP uploads are checked; a UTF-8 BOM and CRLF
@@ -190,7 +224,8 @@ database mocks, because the behaviour under test includes SQL constraints,
 transactions and locking. It covers validation reasons, in-file
 conflicts/duplicates, stored-state diffs, transactional apply with
 rollback, concurrency (two processes), idempotency with zero writes, the
-CLI contract literal, the HTTP preview/apply guard and error envelope, and
+CLI contract literal, the HTTP preview/apply guard and error envelope, the
+MCP handshake and token refusals, and
 a generated 200,000-row file classified under the 128 MB limit.
 
 The web tests mock only the HTTP client seam; the Playwright flow runs
@@ -224,6 +259,7 @@ from the environment; nothing secret is committed.
 | `APP_TIMEZONE` | `Pacific/Auckland` | how offset-less source timestamps are read |
 | `PREVIEW_TTL_MINUTES` | `30` | how long an uploaded preview stays available |
 | `MAX_UPLOAD_BYTES` | `64000000` | ceiling for a preview upload, enforced on the file itself |
+| `APP_KEY` | *(empty)* | secret signing MCP preview tokens; the MCP tools refuse to run until a long random value is set |
 
 Inside the PHP config, `PREVIEW_TTL_SECONDS` (if set) overrides
 `PREVIEW_TTL_MINUTES` (the test suite uses it), and the storage directories
@@ -243,17 +279,21 @@ Documented in full in [DECISIONS.md](./DECISIONS.md); the short version:
   rejected); timestamps must be ISO-8601 with `T`.
 - No durable import history or audit of rejected rows beyond a preview's
   lifetime.
-- **No MCP server is included.** It was the optional extra, sequenced last
-  and cut; HTTP apply therefore has no token gate (see DECISIONS.md).
+- MCP tokens are single-use and expire with the preview TTL; without
+  `APP_KEY` set, the MCP tools refuse rather than using a default secret.
+  HTTP apply has no token by design — it is guarded by preview existence
+  plus file hash (see DECISIONS.md).
 
 ## Layout
 
 - `bin/sync` — CLI entry point (`create-schema`, `import`)
+- `bin/mcp` — MCP stdio server entry point (`preview_import`, `apply_import`)
 - `src/Import` — the import core (framework-free): reader, normaliser,
   validator, in-file resolver, diff, applier
 - `src/Cli` — CLI adapter (text/JSON contracts, exit codes)
 - `src/Http` — HTTP API (Slim) over the same core: preview, rows, rejects, apply
 - `src/Preview` — streamed JSONL preview cache and expiry
+- `src/Mcp` — MCP token service and stdio server over the same core
 - `web/` — Vite + React + TypeScript client (`src/`, `e2e/` Playwright flow)
 - `docker/` — PHP and Node images (`php -S` API, Vite dev server)
 - `db/schema.sql` — idempotent schema, applied by `create-schema`
