@@ -37,6 +37,7 @@ final class StoredDiffTest extends IntegrationTestCase
         self::assertStringContainsString('Rows created: 0', $second['stdout']);
         self::assertStringContainsString('Rows updated: 0', $second['stdout']);
         self::assertStringContainsString('Rows unchanged: 2', $second['stdout']);
+        self::assertStringContainsString('Rows deleted: 0', $second['stdout']);
         self::assertStringContainsString('Rows written: 0', $second['stdout']);
         self::assertSame($checksum, $this->databaseChecksum());
     }
@@ -93,6 +94,7 @@ final class StoredDiffTest extends IntegrationTestCase
         self::assertSame(0, $result['exit'], $result['stderr']);
         self::assertStringContainsString('Rows created: 1', $result['stdout']);
         self::assertStringContainsString('Rows updated: 1', $result['stdout']);
+        self::assertStringContainsString('Rows deleted: 1', $result['stdout']);
         self::assertStringContainsString('Rows written: 0 (dry run, nothing written)', $result['stdout']);
         self::assertSame($checksum, $this->databaseChecksum());
     }
@@ -105,6 +107,7 @@ final class StoredDiffTest extends IntegrationTestCase
 
         self::assertStringContainsString('Rows created: 0', $result['stdout']);
         self::assertStringContainsString('Rows updated: 1', $result['stdout']);
+        self::assertStringContainsString('Rows deleted: 0', $result['stdout']);
         self::assertSame('assistant', $this->storedRole('user1@example.com'));
         self::assertSame(2, (int) $this->pdo->query('SELECT count(*) FROM enrolments')->fetchColumn());
     }
