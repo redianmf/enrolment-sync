@@ -1,0 +1,182 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Cli;
+
+use App\Database\Connection;
+use App\Database\SchemaInstaller;
+use App\Import\Csv\Reader;
+use App\Import\ImportException;
+use App\Import\Importer;
+use App\Import\Row\Normalizer;
+use App\Support\Config;
+use DateTimeZone;
+use PDO;
+use PDOException;
+
+final class Application
+{
+    public function __construct(private readonly string $rootDirectory)
+    {
+    }
+
+    /**
+     * @param list<string> $argv
+     */
+    public function run(array $argv): int
+    {
+        $command = $argv[1] ?? null;
+
+        try {
+            return match ($command) {
+                'create-schema' => $this->createSchema(),
+                'import' => $this->import(array_slice($argv, 2)),
+                'help', null => $this->usage(STDOUT, 0),
+                default => $this->unknownCommand($command),
+            };
+        } catch (ImportException $exception) {
+            fwrite(STDERR, $exception->getMessage() . PHP_EOL);
+
+            return 1;
+        } catch (PDOException $exception) {
+            fwrite(STDERR, 'Database error: ' . $exception->getMessage() . PHP_EOL);
+
+            return 1;
+        } catch (\Throwable $exception) {
+            fwrite(STDERR, 'Unexpected error: ' . $exception->getMessage() . PHP_EOL);
+
+            return 1;
+        }
+    }
+
+    private function createSchema(): int
+    {
+        $installer = new SchemaInstaller($this->pdo(), $this->rootDirectory . '/db/schema.sql');
+        $installer->install();
+
+        fwrite(STDOUT, 'Schema is up to date.' . PHP_EOL);
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $arguments
+     */
+    private function import(array $arguments): int
+    {
+        $options = $this->parseImportOptions($arguments);
+
+        if ($options === null) {
+            return 2;
+        }
+
+        $path = $options['file'];
+
+        if (!is_file($path)) {
+            throw new ImportException(sprintf('The file does not exist: %s', $path));
+        }
+
+        if (!is_readable($path)) {
+            throw new ImportException(sprintf('The file is not readable: %s', $path));
+        }
+
+        $importer = new Importer(
+            $this->pdo(),
+            new Reader(),
+            new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone)),
+        );
+
+        try {
+            $report = $importer->import($path, $options['dryRun']);
+        } catch (PDOException $exception) {
+            if ($exception->getCode() === '42P01') {
+                throw new ImportException(
+                    'The database schema is missing. Run: php bin/sync create-schema',
+                );
+            }
+
+            throw $exception;
+        }
+
+        fwrite(STDOUT, sprintf('Rows read: %d%s', $report->rows, PHP_EOL));
+        fwrite(STDOUT, sprintf(
+            'Rows written: %d%s',
+            $report->written,
+            $options['dryRun'] ? ' (dry run, nothing written)' . PHP_EOL : PHP_EOL,
+        ));
+
+        return 0;
+    }
+
+    /**
+     * @param list<string> $arguments
+     * @return array{file: string, dryRun: bool}|null
+     */
+    private function parseImportOptions(array $arguments): ?array
+    {
+        $file = null;
+        $dryRun = false;
+
+        for ($index = 0; $index < count($arguments); $index++) {
+            $argument = $arguments[$index];
+
+            if ($argument === '--dry-run') {
+                $dryRun = true;
+                continue;
+            }
+
+            if ($argument === '--file') {
+                $file = $arguments[$index + 1] ?? null;
+                $index++;
+                continue;
+            }
+
+            if (str_starts_with($argument, '--file=')) {
+                $file = substr($argument, strlen('--file='));
+                continue;
+            }
+
+            fwrite(STDERR, sprintf('Unknown option: %s%s', $argument, PHP_EOL));
+            $this->usage(STDERR, 2);
+
+            return null;
+        }
+
+        if ($file === null || $file === '') {
+            fwrite(STDERR, 'The --file option is required.' . PHP_EOL);
+            $this->usage(STDERR, 2);
+
+            return null;
+        }
+
+        return ['file' => $file, 'dryRun' => $dryRun];
+    }
+
+    private function unknownCommand(string $command): int
+    {
+        fwrite(STDERR, sprintf('Unknown command: %s%s', $command, PHP_EOL));
+
+        return $this->usage(STDERR, 2);
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private function usage($stream, int $exitCode): int
+    {
+        fwrite($stream, <<<TEXT
+            Usage:
+              php bin/sync create-schema
+              php bin/sync import --file <csv> [--dry-run]
+
+            TEXT);
+
+        return $exitCode;
+    }
+
+    private function pdo(): PDO
+    {
+        return Connection::fromConfig(Config::fromEnvironment());
+    }
+}
