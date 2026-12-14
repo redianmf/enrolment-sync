@@ -24,8 +24,9 @@ copy after review; the history is grouped by task (`feat:`/`test:`/`fix:`/
   tests first (messy CSV fixtures under `fixtures/`).
 - **Surfaces.** The Slim HTTP API (preview cache streamed through an importer
   observer, problem-style error envelope), the exact CLI JSON/text contracts,
-  and the React/TypeScript web UI with its component tests and one
-  Playwright flow.
+  the React/TypeScript web UI with its component tests and one
+  Playwright flow, and the MCP stdio server with its single-use HMAC token
+  gate.
 - **Verification loops.** Running the real suites in Docker (PHPUnit against
   PostgreSQL, `tsc` + ESLint + Vitest, Playwright against the live stack),
   reading the failures, and fixing them — a large share of the commits are
@@ -129,11 +130,14 @@ in Docker, against real infrastructure:
 ## What AI use did not do
 
 - It did not make the product decisions. The precedence rules, the
-  brief-contradiction resolutions and the "cut the MCP server" call were
-  human decisions recorded in the spec and `DECISIONS.md`; the assistant
-  implemented and stress-tested them.
+  brief-contradiction resolutions, the original "cut the MCP server" call
+  and the later decision to build it after the docs were human decisions
+  recorded in the spec and `DECISIONS.md`; the assistant implemented and
+  stress-tested them.
 - It did not get a free pass on documentation accuracy: `DECISIONS.md` and
   the README were written against the *shipped* behaviour (source and tests),
   which is why they record deviations from the early plan — comma-only
-  parsing, no `Name <addr>` extraction, no Unicode NFC, and no MCP server —
-  instead of repeating the plan's claims.
+  parsing, no `Name <addr>` extraction, no Unicode NFC — instead of
+  repeating the plan's claims. (The MCP server was initially documented as
+  cut, then built, and the docs were updated to say so rather than left
+  stale.)
