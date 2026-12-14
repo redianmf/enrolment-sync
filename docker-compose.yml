@@ -49,6 +49,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-sync}
       DB_NAME: ${DB_NAME:-sync}
       APP_TIMEZONE: ${APP_TIMEZONE:-Pacific/Auckland}
+      PREVIEW_TTL_MINUTES: ${PREVIEW_TTL_MINUTES:-30}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-64000000}
     ports:
       - "8000:8000"
     depends_on:
