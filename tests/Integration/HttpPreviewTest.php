@@ -234,6 +234,22 @@ final class HttpPreviewTest extends IntegrationTestCase
         self::assertSame([], $this->previewFiles());
     }
 
+    public function testUtf8SequencesSplitAcrossReadChunksAreAccepted(): void
+    {
+        // € is three UTF-8 bytes, so a long run of them is split across the
+        // 64 KiB read boundary no matter where the field starts.
+        $result = $this->uploadBytes(
+            "email,first_name,last_name,course_code,role,status,starts_at,ends_at,source_updated_at\n"
+            . 'user1@example.com,'
+            . str_repeat("\u{20AC}", 30_000)
+            . ",Tester,CS101,student,active,2026-03-01T09:00:00Z,2026-06-01T17:00:00Z,2026-02-10T08:00:00Z\n",
+            'euro.csv',
+        );
+
+        self::assertSame(201, $result['status'], $result['body']);
+        self::assertSame(1, $result['json']['summary']['actions']['create']);
+    }
+
     public function testMalformedCsvIsRejectedWithAUsefulMessage(): void
     {
         $result = $this->upload('contract/duplicate_header.csv');
