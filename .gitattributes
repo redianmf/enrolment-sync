@@ -1,0 +1,13 @@
+# Normalise text files in the repository, but keep executables and container
+# scripts on LF so they still run after a Windows checkout.
+* text=auto
+
+*.sh text eol=lf
+bin/sync text eol=lf
+Dockerfile text eol=lf
+*.ini text eol=lf
+*.sql text eol=lf
+*.php text eol=lf
+
+# CSV fixtures are stored exactly as exported, line endings included.
+*.csv -text
