@@ -28,6 +28,8 @@ final class ImportReport
 
     public int $unchanged = 0;
 
+    public int $deleted = 0;
+
     /** @var list<array{line: int, action: Action, reason: Reason, detail: string}> */
     public array $rejects = [];
 

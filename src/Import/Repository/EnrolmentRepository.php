@@ -23,4 +23,20 @@ interface EnrolmentRepository
     public function create(EnrolmentRow $row): bool;
 
     public function update(EnrolmentRow $row): bool;
+
+    /**
+     * How many stored enrolments are absent from the file, without deleting
+     * them. Used by the dry-run preview.
+     *
+     * @param array<string, true> $protectedKeys keys in StoredEnrolment::key() form
+     */
+    public function countAbsent(array $protectedKeys): int;
+
+    /**
+     * Deletes every stored enrolment whose person-course is not named anywhere
+     * in the file. Returns the number deleted.
+     *
+     * @param array<string, true> $protectedKeys keys in StoredEnrolment::key() form
+     */
+    public function deleteAbsent(array $protectedKeys): int;
 }

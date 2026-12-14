@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Cli;
 
 use App\Database\Connection;
+use App\Database\PdoImportTransaction;
 use App\Database\SchemaInstaller;
 use App\Import\Classify\Action;
 use App\Import\Classify\Reason;
@@ -91,11 +92,14 @@ final class Application
             new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone)),
         );
 
+        $pdo = $this->pdo();
+
         $importer = new Importer(
             new Reader(),
             $validator,
             new InFileResolver($validator),
-            new PdoEnrolmentRepository($this->pdo()),
+            new PdoEnrolmentRepository($pdo),
+            new PdoImportTransaction($pdo),
         );
 
         try {
@@ -126,6 +130,7 @@ final class Application
         fwrite(STDOUT, sprintf('Rows created: %d%s', $report->created, PHP_EOL));
         fwrite(STDOUT, sprintf('Rows updated: %d%s', $report->updated, PHP_EOL));
         fwrite(STDOUT, sprintf('Rows unchanged: %d%s', $report->unchanged, PHP_EOL));
+        fwrite(STDOUT, sprintf('Rows deleted: %d%s', $report->deleted, PHP_EOL));
         fwrite(STDOUT, sprintf('Rows rejected: %d%s', $report->rejected(), PHP_EOL));
 
         foreach ($report->rejects as $reject) {

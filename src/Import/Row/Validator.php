@@ -32,6 +32,26 @@ final class Validator
     }
 
     /**
+     * The person-course identity a row names, even when the row is invalid.
+     *
+     * Reconciliation uses this to protect stored data: a row that cannot be
+     * applied must still not authorise deleting the enrolment it mentions.
+     *
+     * @param array<string, string> $raw
+     */
+    public function personCourseKey(array $raw): ?string
+    {
+        $email = $this->normalizer->email($raw['email'] ?? '');
+        $courseCode = trim($raw['course_code'] ?? '');
+
+        if ($email === '' || $courseCode === '') {
+            return null;
+        }
+
+        return StoredEnrolment::key($email, $courseCode);
+    }
+
+    /**
      * @param array<string, string> $raw
      */
     public function validate(array $raw): ValidationOutcome

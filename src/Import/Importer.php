@@ -11,6 +11,7 @@ use App\Import\Resolve\InFileResolver;
 use App\Import\Row\EnrolmentRow;
 use App\Import\Row\StoredEnrolment;
 use App\Import\Row\Validator;
+use App\Import\Transaction\ImportTransaction;
 
 /**
  * The only place that classifies and writes enrolments.
@@ -18,8 +19,13 @@ use App\Import\Row\Validator;
  * Precedence follows the spec: the whole file is indexed first so role
  * conflicts and repeats are resolved before storage is consulted; surviving
  * rows are then compared with stored state in bounded batches. Only creates
- * and updates may reach storage — unchanged rows never issue SQL, which is
- * what makes a second identical import a no-op.
+ * and updates may reach storage — unchanged rows never issue SQL — and after
+ * the writes, stored enrolments whose person-course is named nowhere in the
+ * file are removed.
+ *
+ * An apply runs all of that inside one transaction and one advisory lock. A
+ * dry run performs the same classification and counts deletions without
+ * acquiring the lock or writing anything.
  */
 final class Importer
 {
@@ -30,17 +36,37 @@ final class Importer
         private readonly Validator $validator,
         private readonly InFileResolver $resolver,
         private readonly EnrolmentRepository $repository,
+        private readonly ImportTransaction $transaction,
     ) {
     }
 
     public function import(string $path, bool $dryRun = false): ImportReport
     {
+        if ($dryRun) {
+            return $this->classify($path, true);
+        }
+
+        return $this->transaction->run(fn (): ImportReport => $this->classify($path, false));
+    }
+
+    private function classify(string $path, bool $dryRun): ImportReport
+    {
         $report = new ImportReport();
         $resolution = $this->resolver->resolve($this->reader->read($path));
         $batch = [];
+        $protectedKeys = [];
 
         foreach ($this->reader->read($path) as $line => $rawRow) {
             $report->rows++;
+
+            // Protect before validation: a row that cannot be applied must
+            // still never authorise deleting the enrolment it names.
+            $key = $this->validator->personCourseKey($rawRow);
+
+            if ($key !== null) {
+                $protectedKeys[$key] = true;
+            }
+
             $outcome = $this->validator->validate($rawRow);
 
             if (!$outcome->isAccepted()) {
@@ -79,6 +105,10 @@ final class Importer
         }
 
         $this->classifyBatch($batch, $report, $dryRun);
+
+        $report->deleted = $dryRun
+            ? $this->repository->countAbsent($protectedKeys)
+            : $this->repository->deleteAbsent($protectedKeys);
 
         return $report;
     }

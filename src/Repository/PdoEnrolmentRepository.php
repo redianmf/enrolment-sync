@@ -116,4 +116,87 @@ final class PdoEnrolmentRepository implements EnrolmentRepository
 
         return $this->update->rowCount() > 0;
     }
+
+    public function countAbsent(array $protectedKeys): int
+    {
+        return $this->withProtectedKeys(
+            $protectedKeys,
+            fn (): int => (int) $this->pdo
+                ->query(sprintf(
+                    'SELECT count(*) FROM enrolments e WHERE NOT EXISTS (%s)',
+                    $this->absentEnrolmentsCondition(),
+                ))
+                ->fetchColumn(),
+        );
+    }
+
+    public function deleteAbsent(array $protectedKeys): int
+    {
+        return $this->withProtectedKeys($protectedKeys, function (): int {
+            $statement = $this->pdo->prepare(sprintf(
+                'DELETE FROM enrolments e WHERE NOT EXISTS (%s)',
+                $this->absentEnrolmentsCondition(),
+            ));
+            $statement->execute();
+
+            return $statement->rowCount();
+        });
+    }
+
+    /**
+     * Stages the file's protected keys in a session-local table, so a file
+     * naming hundreds of thousands of person-courses never becomes a query
+     * with hundreds of thousands of placeholders.
+     *
+     * @param array<string, true> $protectedKeys
+     */
+    private function withProtectedKeys(array $protectedKeys, callable $operation): mixed
+    {
+        $this->pdo->exec('DROP TABLE IF EXISTS pg_temp.enrolment_sync_protected_keys');
+        $this->pdo->exec(
+            'CREATE TEMPORARY TABLE enrolment_sync_protected_keys (
+                email text NOT NULL,
+                course_code text NOT NULL
+            )',
+        );
+
+        try {
+            $keys = array_keys($protectedKeys);
+
+            foreach (array_chunk($keys, 500) as $chunk) {
+                $parameters = [];
+                $values = [];
+
+                foreach ($chunk as $key) {
+                    [$email, $courseCode] = explode("\0", $key, 2);
+                    $values[] = '(?, ?)';
+                    $parameters[] = $email;
+                    $parameters[] = $courseCode;
+                }
+
+                $statement = $this->pdo->prepare(sprintf(
+                    'INSERT INTO enrolment_sync_protected_keys (email, course_code) VALUES %s',
+                    implode(', ', $values),
+                ));
+                $statement->execute($parameters);
+            }
+
+            return $operation();
+        } finally {
+            try {
+                $this->pdo->exec('DROP TABLE IF EXISTS pg_temp.enrolment_sync_protected_keys');
+            } catch (\Throwable) {
+                // A failed statement may have aborted the transaction; the
+                // rollback drops the temporary table with everything else.
+            }
+        }
+    }
+
+    private function absentEnrolmentsCondition(): string
+    {
+        return 'SELECT 1
+                  FROM enrolment_sync_protected_keys k
+                 WHERE k.email = e.email
+                   AND k.course_code = e.course_code';
+    }
 }
