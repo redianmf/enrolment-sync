@@ -1,0 +1,4 @@
+email,first_name,last_name,course_code,role,status,starts_at,ends_at,source_updated_at
+user1@example.com,Ari,Kaur,CS101,student,active,2026-03-01T09:00:00,2026-06-01T17:00:00,2026-02-01T08:00:00
+user1@example.com,Ari,Kaur,CS101,student,active,2026-03-01T09:00:00,2026-06-01T17:00:00,2026-02-01T08:00:00
+user2@example.com,Bea,Mills,CS102,student,active,2026-03-01T09:00:00,2026-06-01T17:00:00,2026-02-01T08:00:00
