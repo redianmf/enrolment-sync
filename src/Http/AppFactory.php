@@ -40,14 +40,19 @@ final class AppFactory
             $clock,
             $config->previewTtlSeconds,
         );
+        $importer = self::importer($config, $pdo);
         $builder = new PreviewBuilder(
-            self::importer($config, $pdo),
+            $importer,
             new Reader(),
             $store,
             $clock,
         );
 
-        return self::build($pdo, new PreviewController($store, $builder, $config->maxUploadBytes), $clock);
+        return self::build(
+            $pdo,
+            new PreviewController($store, $builder, $importer, $config->maxUploadBytes),
+            $clock,
+        );
     }
 
     public static function build(PDO $pdo, PreviewController $preview, Clock $clock): App
@@ -69,6 +74,7 @@ final class AppFactory
         });
 
         $app->post('/api/previews', [$preview, 'create']);
+        $app->post('/api/previews/{id}/apply', [$preview, 'apply']);
         $app->get('/api/previews/{id}/rows', [$preview, 'rows']);
         $app->get('/api/previews/{id}/rejects.csv', [$preview, 'rejects']);
 

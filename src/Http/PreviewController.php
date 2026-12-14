@@ -6,6 +6,7 @@ namespace App\Http;
 
 use App\Import\Classify\Action;
 use App\Import\Classify\Reason;
+use App\Import\Importer;
 use App\Import\ImportException;
 use App\Preview\PreviewBuilder;
 use App\Preview\PreviewMeta;
@@ -32,6 +33,7 @@ final class PreviewController
     public function __construct(
         private readonly PreviewStore $store,
         private readonly PreviewBuilder $builder,
+        private readonly Importer $importer,
         private readonly int $maxUploadBytes,
     ) {
     }
@@ -146,6 +148,20 @@ final class PreviewController
         ]);
     }
 
+    public function apply(ServerRequestInterface $request, ResponseInterface $response, array $arguments): ResponseInterface
+    {
+        $meta = $this->metaOrGone((string) ($arguments['id'] ?? ''));
+        $path = $this->verifiedUploadPath($meta);
+
+        $report = $this->importer->import($path);
+
+        return Json::write($response, 200, [
+            'preview_id' => $meta->id,
+            'summary' => $report->summary(),
+            'written' => $report->written,
+        ]);
+    }
+
     public function rows(ServerRequestInterface $request, ResponseInterface $response, array $arguments): ResponseInterface
     {
         $meta = $this->metaOrGone((string) ($arguments['id'] ?? ''));
@@ -250,6 +266,33 @@ final class PreviewController
             ->withHeader('X-Preview-Expires-At', $meta->expiresAtIso())
             ->withHeader('Cache-Control', 'no-store')
             ->withBody($stream);
+    }
+
+    private function verifiedUploadPath(PreviewMeta $meta): string
+    {
+        $path = $this->store->uploadPath($meta->sha256);
+
+        if (!is_file($path)) {
+            throw new ProblemException(
+                409,
+                'preview_file_mismatch',
+                'Preview file unavailable',
+                'The uploaded file for this preview is gone. Upload the file again to create a new preview.',
+            );
+        }
+
+        $actual = @hash_file('sha256', $path);
+
+        if ($actual === false || !hash_equals($meta->sha256, $actual)) {
+            throw new ProblemException(
+                409,
+                'preview_file_mismatch',
+                'Preview file mismatch',
+                'The stored upload no longer matches the file that was previewed. Upload it again.',
+            );
+        }
+
+        return $path;
     }
 
     private function metaOrGone(string $id): PreviewMeta

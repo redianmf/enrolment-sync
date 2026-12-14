@@ -128,6 +128,28 @@ final class ImportReport
     }
 
     /**
+     * The shared preview/apply summary. `skip` includes validation rejects.
+     *
+     * @return array{
+     *     rows: int,
+     *     actions: array{create: int, update: int, unchanged: int, skip: int, conflict: int},
+     *     rejected: int,
+     *     warnings: int,
+     *     deleted: int
+     * }
+     */
+    public function summary(): array
+    {
+        return [
+            'rows' => $this->rows,
+            'actions' => $this->actionCounts(),
+            'rejected' => $this->rejected(),
+            'warnings' => $this->warned(),
+            'deleted' => $this->deleted,
+        ];
+    }
+
+    /**
      * One count per action, including validation rejects in `skip`.
      *
      * @return array{create: int, update: int, unchanged: int, skip: int, conflict: int}

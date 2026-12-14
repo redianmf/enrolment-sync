@@ -6,7 +6,6 @@ namespace App\Preview;
 
 use App\Import\Csv\Reader;
 use App\Import\Importer;
-use App\Import\ImportReport;
 use App\Support\Clock;
 use Throwable;
 
@@ -49,7 +48,7 @@ final class PreviewBuilder
                 sha256: $sha256,
                 sizeBytes: $sizeBytes,
                 header: $this->reader->header($uploadPath),
-                summary: $this->summary($report),
+                summary: $report->summary(),
                 createdAt: $now,
                 expiresAt: $now + $this->store->ttlSeconds(),
             );
@@ -66,19 +65,5 @@ final class PreviewBuilder
 
             throw $exception;
         }
-    }
-
-    /**
-     * @return array{rows: int, actions: array<string, int>, rejected: int, warnings: int, deleted: int}
-     */
-    private function summary(ImportReport $report): array
-    {
-        return [
-            'rows' => $report->rows,
-            'actions' => $report->actionCounts(),
-            'rejected' => $report->rejected(),
-            'warnings' => $report->warned(),
-            'deleted' => $report->deleted,
-        ];
     }
 }
