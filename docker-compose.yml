@@ -84,6 +84,33 @@ services:
       interval: 5s
       retries: 10
 
+  mcp:
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
+    working_dir: /app
+    volumes:
+      - ./:/app
+      - api_vendor:/app/vendor
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-sync}
+      DB_PASSWORD: ${DB_PASSWORD:-sync}
+      DB_NAME: ${DB_NAME:-sync}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Pacific/Auckland}
+      PREVIEW_TTL_MINUTES: ${PREVIEW_TTL_MINUTES:-30}
+      APP_KEY: ${APP_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["php", "bin/mcp"]
+    stdin_open: true
+    tty: false
+    restart: "no"
+
 volumes:
   dbdata:
   api_vendor:
