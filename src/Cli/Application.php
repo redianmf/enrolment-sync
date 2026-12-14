@@ -9,7 +9,9 @@ use App\Database\SchemaInstaller;
 use App\Import\Csv\Reader;
 use App\Import\ImportException;
 use App\Import\Importer;
+use App\Import\ImportReport;
 use App\Import\Row\Normalizer;
+use App\Import\Row\Validator;
 use App\Support\Config;
 use DateTimeZone;
 use PDO;
@@ -84,7 +86,7 @@ final class Application
         $importer = new Importer(
             $this->pdo(),
             new Reader(),
-            new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone)),
+            new Validator(new Normalizer(new DateTimeZone(Config::fromEnvironment()->appTimezone))),
         );
 
         try {
@@ -99,14 +101,45 @@ final class Application
             throw $exception;
         }
 
+        $this->renderReport($report, $options['dryRun']);
+
+        return 0;
+    }
+
+    private function renderReport(ImportReport $report, bool $dryRun): void
+    {
         fwrite(STDOUT, sprintf('Rows read: %d%s', $report->rows, PHP_EOL));
         fwrite(STDOUT, sprintf(
             'Rows written: %d%s',
             $report->written,
-            $options['dryRun'] ? ' (dry run, nothing written)' . PHP_EOL : PHP_EOL,
+            $dryRun ? ' (dry run, nothing written)' . PHP_EOL : PHP_EOL,
         ));
+        fwrite(STDOUT, sprintf('Rows rejected: %d%s', $report->rejected(), PHP_EOL));
 
-        return 0;
+        foreach ($report->rejects as $reject) {
+            fwrite(STDOUT, sprintf(
+                '  line %d: %s (%s)%s',
+                $reject['line'],
+                $reject['reason']->value,
+                $reject['detail'],
+                PHP_EOL,
+            ));
+        }
+
+        if ($report->warnings === []) {
+            return;
+        }
+
+        fwrite(STDOUT, sprintf('Warnings: %d%s', $report->warned(), PHP_EOL));
+
+        foreach ($report->warnings as $warning) {
+            fwrite(STDOUT, sprintf(
+                '  line %d: %s%s',
+                $warning['line'],
+                $warning['detail'],
+                PHP_EOL,
+            ));
+        }
     }
 
     /**

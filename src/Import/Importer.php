@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace App\Import;
 
 use App\Import\Csv\Reader;
-use App\Import\Row\Normalizer;
+use App\Import\Row\Validator;
 use PDO;
 use PDOStatement;
 
 /**
- * Ticket 01 write path: normalise and store. Classification, per-row rejection
- * and reconciliation arrive in later tickets; this class is deliberately the
- * only place that writes so they have one seam to replace.
+ * The only place that writes enrolments.
+ *
+ * A row must survive validation before it can reach storage, and a rejected
+ * row is recorded against its 1-based data line so the report can point at the
+ * exact input that needs fixing. Classification, reconciliation and the apply
+ * transaction arrive in later tickets; keeping every write here means they
+ * have one seam to replace.
  */
 final class Importer
 {
@@ -21,7 +25,7 @@ final class Importer
     public function __construct(
         private readonly PDO $pdo,
         private readonly Reader $reader,
-        private readonly Normalizer $normalizer,
+        private readonly Validator $validator,
     ) {
         $this->insert = $this->pdo->prepare(
             'INSERT INTO enrolments
@@ -38,15 +42,24 @@ final class Importer
     {
         $report = new ImportReport();
 
-        foreach ($this->reader->read($path) as $rawRow) {
-            $row = $this->normalizer->normalise($rawRow);
+        foreach ($this->reader->read($path) as $line => $rawRow) {
             $report->rows++;
+            $outcome = $this->validator->validate($rawRow);
+
+            if (!$outcome->isAccepted()) {
+                $report->reject($line, $outcome->reason, $outcome->detail);
+                continue;
+            }
+
+            if ($outcome->warning !== null) {
+                $report->warn($line, $outcome->warning);
+            }
 
             if ($dryRun) {
                 continue;
             }
 
-            $this->insert->execute($row);
+            $this->insert->execute($outcome->row->toSqlParameters());
             $report->written += $this->insert->rowCount();
         }
 
