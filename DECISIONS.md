@@ -256,23 +256,46 @@ Recorded so the README never overclaims (deviations from the early plan's
   `feat:`/`test:`/`fix:`/`docs:`/`chore:` prefixes matching the repository
   owner's existing style, so `git log` reads as the build story.
 
-## The MCP surface was cut, deliberately (D12, D14)
+## The MCP surface: cut first, then built (D12, D14)
 
-The optional MCP server (`preview_import` issuing an HMAC token bound to the
-file hash, `apply_import` refusing without it) is **not built** in this
-deliverable. It was always sequenced last and first to cut; ticket 11 (these
-docs) was run before it at the owner's direction, and the three required
-surfaces — UI, CLI, HTTP — are complete and tested without it. Two
-consequences are worth stating plainly:
+The optional MCP server was sequenced last and marked first to cut (D14).
+Ticket 11 (the docs) was run before it at the owner's direction, and those
+docs initially recorded it as not built. It was then built (ticket 10), so
+this section was rewritten to describe what shipped; the history above is
+kept because the cut was a real decision, not an oversight.
 
-- HTTP apply carries **no token** by design (D12): it is guarded by the
-  preview still existing and its recorded SHA-256 still matching the stored
-  upload (`409 preview_file_mismatch` otherwise). The token gate exists only
-  in the unbuilt MCP design.
-- No `APP_KEY` (the planned token-signing secret) is read by any code, and
-  the README configuration table does not list it. If the MCP ticket is run
-  later, the token design in the spec (stateless HMAC over
-  `sha256(file)|preview_id|expiry`, single-use) is still the plan.
+What shipped (`bin/mcp`, `src/Mcp/`): a stdio JSON-RPC 2.0 server speaking
+just enough MCP to complete `initialize`, `notifications/initialized`,
+`ping`, `tools/list` and `tools/call` for two tools:
+
+- `preview_import(path)` stages a **copy** of the caller's file into the
+  same content-addressed upload store as HTTP previews (the caller's file
+  is never moved), classifies it as a dry run, and returns
+  `{preview_id, filename, summary, expires_at, token}`.
+- `apply_import(path, token)` verifies the token, proves `path` is still
+  the previewed file by SHA-256, reserves the token as spent, and imports
+  by recomputing from the stored upload under the database lock (D23), so
+  the supplied path is a proof, not the source of the bytes written.
+
+**Token design (D28).** The token is
+`base64url(payload).base64url(HMAC-SHA256(payload, APP_KEY))` with payload
+`{sha256, preview_id, exp, jti}`; `exp` uses the same preview TTL as HTTP.
+Signature and expiry are stateless and survive restarts (given the same
+`APP_KEY`), but *single-use cannot be stateless*: consumed `jti` nonces are
+appended to `storage/mcp/used-tokens.jsonl` under an exclusive lock and
+reserved **before** the import runs, so a token can be spent exactly once
+even across processes, and a second spend is refused even if the first
+apply later failed in the database (preview again for a fresh token).
+Refusals are explicit tool results (`isError`), never a dead server:
+missing token, malformed token, bad signature, expired token, token for a
+different file, expired preview, and reused token each say what is wrong
+and what to do next. If `APP_KEY` is unset both tools refuse with
+instructions rather than falling back to a default secret.
+
+HTTP apply still carries **no token** by design (D12): it is guarded by the
+preview still existing and its recorded SHA-256 still matching the stored
+upload (`409 preview_file_mismatch` otherwise). The token gate exists only
+on MCP, where the caller is an agent that must look before it writes.
 
 ## Starter-repository anomaly (D18)
 
